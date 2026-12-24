@@ -376,4 +376,85 @@ function som(sol){try{
   for(let x=.2;x<dur-.3;x+=.04+Math.random()*.08){const f=500+Math.random()*900;nota(t+x,f,f*1.6,.07,.025)}
  }catch(e){}}
 </script>
+<style>
+#syncBox{position:fixed;z-index:99999;right:12px;bottom:12px;width:min(310px,calc(100vw - 24px));padding:12px;background:#fff8fc;border:1px solid #d99ab5;border-radius:16px;box-shadow:0 5px 24px #6b345333;color:#80445f;font:14px system-ui,sans-serif;text-align:center}
+#syncBox button{background:#ae5f80;color:white;border-radius:20px;padding:8px 14px;margin:5px;font:inherit}
+#syncBox small{display:block;margin-top:5px;line-height:1.35}#syncStatus{font-size:12px;margin-top:5px}
+</style>
+<div id="syncBox">
+  <strong>🌱 Minha plantinha</strong>
+  <div id="syncSignedOut"><small>Entre com sua conta Google para sincronizar seu progresso entre dispositivos.</small><button id="syncLogin">Entrar com Google</button></div>
+  <div id="syncSignedIn" hidden><small id="syncEmail"></small><div id="syncStatus">Conectando…</div><button id="syncLogout">Sair</button></div>
+</div>
+<script type="module">
+import { initializeApp } from 'https://www.gstatic.com/firebasejs/10.14.1/firebase-app.js';
+import { getAuth, GoogleAuthProvider, signInWithPopup, onAuthStateChanged, signOut } from 'https://www.gstatic.com/firebasejs/10.14.1/firebase-auth.js';
+import { getFirestore, doc, getDoc, setDoc, collection, getDocs, writeBatch } from 'https://www.gstatic.com/firebasejs/10.14.1/firebase-firestore.js';
+
+const firebaseConfig = {
+  apiKey: 'AIzaSyB4DGvVVUDDMSxyJSjI_ddaPvD5tkK5Wug',
+  authDomain: 'plantinha-devocional.firebaseapp.com',
+  projectId: 'plantinha-devocional',
+  storageBucket: 'plantinha-devocional.firebasestorage.app',
+  messagingSenderId: '125212891644',
+  appId: '1:125212891644:web:a73ee3bdaa1e0a87707a79',
+  measurementId: 'G-X0SFGLQ87T'
+};
+const app=initializeApp(firebaseConfig),auth=getAuth(app),db=getFirestore(app);
+const $id=id=>document.getElementById(id);
+const keys=['plantinha','plantinha2','plantinha_cit','plantinha_fav'];
+let currentUser=null, timer=null, syncing=false, ready=false;
+const status=t=>{if($id('syncStatus'))$id('syncStatus').textContent=t};
+const userDoc=()=>doc(db,'users',currentUser.uid,'sync','state');
+const seedCollection=()=>collection(db,'users',currentUser.uid,'seeds');
+const safeParse=(s,fallback)=>{try{return JSON.parse(s)||fallback}catch{return fallback}};
+function localState(){const out={};for(const k of keys){const v=localStorage.getItem(k);if(v!==null)out[k]=safeParse(v,null)}return out}
+function mergeObject(a,b){if(Array.isArray(a)||Array.isArray(b))return b??a; if(a&&b&&typeof a==='object'&&typeof b==='object'){const o={...a};for(const k of Object.keys(b))o[k]=(k in a)?mergeObject(a[k],b[k]):b[k];return o}return b??a}
+function readSeeds(){return new Promise((resolve,reject)=>{const req=indexedDB.open('sementes',1);req.onerror=()=>reject(req.error);req.onsuccess=()=>{const tx=req.result.transaction('s','readonly'),q=tx.objectStore('s').getAll();q.onsuccess=()=>resolve(q.result||[]);q.onerror=()=>reject(q.error)}})}
+function writeSeeds(records){return new Promise((resolve,reject)=>{const req=indexedDB.open('sementes',1);req.onerror=()=>reject(req.error);req.onsuccess=()=>{const tx=req.result.transaction('s','readwrite'),store=tx.objectStore('s');records.forEach(r=>store.put(r));tx.oncomplete=resolve;tx.onerror=()=>reject(tx.error)}})}
+const enc= s=>{const bytes=new TextEncoder().encode(s);let binary='';for(let i=0;i<bytes.length;i+=0x8000)binary+=String.fromCharCode(...bytes.subarray(i,i+0x8000));return btoa(binary)};
+const dec= s=>{const binary=atob(s),bytes=new Uint8Array(binary.length);for(let i=0;i<binary.length;i++)bytes[i]=binary.charCodeAt(i);return new TextDecoder().decode(bytes)};
+async function uploadSeeds(records){
+  const existing=await getDocs(seedCollection()),batch=writeBatch(db);existing.forEach(d=>batch.delete(d.ref));await batch.commit();
+  for(const r of records){
+    const id=encodeURIComponent(r.nome).replaceAll('%','_').slice(0,140),payload=enc(JSON.stringify(r)),parts=[];
+    for(let i=0;i<payload.length;i+=650000)parts.push(payload.slice(i,i+650000));
+    await setDoc(doc(db,'users',currentUser.uid,'seeds',id),{nome:r.nome,parts:parts.length,rotulo:r.rotulo||r.nome});
+    for(let i=0;i<parts.length;i++)await setDoc(doc(db,'users',currentUser.uid,'seeds',id,'chunks',String(i)),{data:parts[i]});
+  }
+}
+async function downloadSeeds(){
+ const snap=await getDocs(seedCollection()),all=[];
+ for(const item of snap.docs){const meta=item.data(),chunks=await getDocs(collection(db,'users',currentUser.uid,'seeds',item.id,'chunks'));const pieces=[];chunks.forEach(c=>pieces.push([Number(c.id),c.data().data]));pieces.sort((a,b)=>a[0]-b[0]);if(pieces.length===meta.parts){try{all.push(JSON.parse(dec(pieces.map(x=>x[1]).join(''))))}catch(e){console.warn('Semente não pôde ser recuperada',item.id,e)}}}
+ return all;
+}
+async function syncNow(){if(!currentUser||syncing)return;syncing=true;status('Sincronizando…');try{
+ const ref=userDoc(),snap=await getDoc(ref),local=localState(),localSeeds=await readSeeds();
+ if(!snap.exists()){
+   await setDoc(ref,{state:local,updatedAt:Date.now()});await uploadSeeds(localSeeds);
+ }else{
+   const remote=snap.data(),merged={};for(const k of keys){if(local[k]!==undefined&&remote.state?.[k]!==undefined)merged[k]=mergeObject(remote.state[k],local[k]);else merged[k]=local[k]??remote.state?.[k]}
+   const remoteSeeds=await downloadSeeds(),map=new Map(remoteSeeds.map(r=>[r.nome,r]));localSeeds.forEach(r=>map.set(r.nome,r));
+   for(const k of keys)if(merged[k]!==undefined)localStorage.setItem(k,JSON.stringify(merged[k]));
+   const combined=[...map.values()];if(combined.length)await writeSeeds(combined);
+   await setDoc(ref,{state:merged,updatedAt:Date.now()});await uploadSeeds(combined);
+   // Recarrega uma única vez para redesenhar a interface com o estado combinado.
+   if(!sessionStorage.getItem('plantinha_sync_loaded')){sessionStorage.setItem('plantinha_sync_loaded','1');location.reload();return}
+ }
+ ready=true;status('Tudo sincronizado ♡');
+ }catch(e){console.error(e);status('Não foi possível sincronizar. Confira as regras do Firestore.')}finally{syncing=false}}
+function scheduleSync(){if(!currentUser||!ready)return;clearTimeout(timer);timer=setTimeout(syncNow,1200)}
+// Captura alterações feitas pelo próprio aplicativo no LocalStorage.
+const originalSet=Storage.prototype.setItem;Storage.prototype.setItem=function(k,v){originalSet.call(this,k,v);if(this===localStorage&&keys.includes(k))scheduleSync()};
+// Captura também a criação/edição de sementes e imagens no IndexedDB.
+if(typeof window.guarda==='function'){const originalGuarda=window.guarda;window.guarda=async function(r){const result=await originalGuarda(r);scheduleSync();return result}}
+$id('syncLogin').addEventListener('click',async()=>{try{status('Abrindo login do Google…');await signInWithPopup(auth,new GoogleAuthProvider())}catch(e){console.error(e);status('Erro no login: '+(e.code||e.message))}});
+$id('syncLogout').addEventListener('click',()=>signOut(auth));
+onAuthStateChanged(auth,async user=>{
+ currentUser=user;ready=false;$id('syncSignedOut').hidden=!!user;$id('syncSignedIn').hidden=!user;
+ if(!user){status('');sessionStorage.removeItem('plantinha_sync_loaded');return}
+ $id('syncEmail').textContent=user.email||'Conta Google conectada';await syncNow();
+});
+</script>
+
 </body></html>
