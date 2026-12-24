@@ -376,85 +376,144 @@ function som(sol){try{
   for(let x=.2;x<dur-.3;x+=.04+Math.random()*.08){const f=500+Math.random()*900;nota(t+x,f,f*1.6,.07,.025)}
  }catch(e){}}
 </script>
-<style>
-#syncBox{position:fixed;z-index:99999;right:12px;bottom:12px;width:min(310px,calc(100vw - 24px));padding:12px;background:#fff8fc;border:1px solid #d99ab5;border-radius:16px;box-shadow:0 5px 24px #6b345333;color:#80445f;font:14px system-ui,sans-serif;text-align:center}
-#syncBox button{background:#ae5f80;color:white;border-radius:20px;padding:8px 14px;margin:5px;font:inherit}
-#syncBox small{display:block;margin-top:5px;line-height:1.35}#syncStatus{font-size:12px;margin-top:5px}
-</style>
-<div id="syncBox">
-  <strong>🌱 Minha plantinha</strong>
-  <div id="syncSignedOut"><small>Entre com sua conta Google para sincronizar seu progresso entre dispositivos.</small><button id="syncLogin">Entrar com Google</button></div>
-  <div id="syncSignedIn" hidden><small id="syncEmail"></small><div id="syncStatus">Conectando…</div><button id="syncLogout">Sair</button></div>
-</div>
 <script type="module">
-import { initializeApp } from 'https://www.gstatic.com/firebasejs/10.14.1/firebase-app.js';
-import { getAuth, GoogleAuthProvider, signInWithPopup, onAuthStateChanged, signOut } from 'https://www.gstatic.com/firebasejs/10.14.1/firebase-auth.js';
-import { getFirestore, doc, getDoc, setDoc, collection, getDocs, writeBatch } from 'https://www.gstatic.com/firebasejs/10.14.1/firebase-firestore.js';
-
+// ⬇️ COLE AQUI o seu firebaseConfig (troque o bloco inteiro)
 const firebaseConfig = {
-  apiKey: 'AIzaSyB4DGvVVUDDMSxyJSjI_ddaPvD5tkK5Wug',
-  authDomain: 'plantinha-devocional.firebaseapp.com',
-  projectId: 'plantinha-devocional',
-  storageBucket: 'plantinha-devocional.firebasestorage.app',
-  messagingSenderId: '125212891644',
-  appId: '1:125212891644:web:a73ee3bdaa1e0a87707a79',
-  measurementId: 'G-X0SFGLQ87T'
+  apiKey: "AIzaSyAsmqfv_EPftI-Ebfn_mImrErw63mqtROA",
+  authDomain: "plantinha-devocional-be0e6.firebaseapp.com",
+  projectId: "plantinha-devocional-be0e6",
+  storageBucket: "plantinha-devocional-be0e6.firebasestorage.app",
+  messagingSenderId: "343340498747",
+  appId: "1:343340498747:web:e58fe323b843df442d811e"
 };
-const app=initializeApp(firebaseConfig),auth=getAuth(app),db=getFirestore(app);
-const $id=id=>document.getElementById(id);
-const keys=['plantinha','plantinha2','plantinha_cit','plantinha_fav'];
-let currentUser=null, timer=null, syncing=false, ready=false;
-const status=t=>{if($id('syncStatus'))$id('syncStatus').textContent=t};
-const userDoc=()=>doc(db,'users',currentUser.uid,'sync','state');
-const seedCollection=()=>collection(db,'users',currentUser.uid,'seeds');
-const safeParse=(s,fallback)=>{try{return JSON.parse(s)||fallback}catch{return fallback}};
-function localState(){const out={};for(const k of keys){const v=localStorage.getItem(k);if(v!==null)out[k]=safeParse(v,null)}return out}
-function mergeObject(a,b){if(Array.isArray(a)||Array.isArray(b))return b??a; if(a&&b&&typeof a==='object'&&typeof b==='object'){const o={...a};for(const k of Object.keys(b))o[k]=(k in a)?mergeObject(a[k],b[k]):b[k];return o}return b??a}
-function readSeeds(){return new Promise((resolve,reject)=>{const req=indexedDB.open('sementes',1);req.onerror=()=>reject(req.error);req.onsuccess=()=>{const tx=req.result.transaction('s','readonly'),q=tx.objectStore('s').getAll();q.onsuccess=()=>resolve(q.result||[]);q.onerror=()=>reject(q.error)}})}
-function writeSeeds(records){return new Promise((resolve,reject)=>{const req=indexedDB.open('sementes',1);req.onerror=()=>reject(req.error);req.onsuccess=()=>{const tx=req.result.transaction('s','readwrite'),store=tx.objectStore('s');records.forEach(r=>store.put(r));tx.oncomplete=resolve;tx.onerror=()=>reject(tx.error)}})}
-const enc= s=>{const bytes=new TextEncoder().encode(s);let binary='';for(let i=0;i<bytes.length;i+=0x8000)binary+=String.fromCharCode(...bytes.subarray(i,i+0x8000));return btoa(binary)};
-const dec= s=>{const binary=atob(s),bytes=new Uint8Array(binary.length);for(let i=0;i<binary.length;i++)bytes[i]=binary.charCodeAt(i);return new TextDecoder().decode(bytes)};
-async function uploadSeeds(records){
-  const existing=await getDocs(seedCollection()),batch=writeBatch(db);existing.forEach(d=>batch.delete(d.ref));await batch.commit();
-  for(const r of records){
-    const id=encodeURIComponent(r.nome).replaceAll('%','_').slice(0,140),payload=enc(JSON.stringify(r)),parts=[];
-    for(let i=0;i<payload.length;i+=650000)parts.push(payload.slice(i,i+650000));
-    await setDoc(doc(db,'users',currentUser.uid,'seeds',id),{nome:r.nome,parts:parts.length,rotulo:r.rotulo||r.nome});
-    for(let i=0;i<parts.length;i++)await setDoc(doc(db,'users',currentUser.uid,'seeds',id,'chunks',String(i)),{data:parts[i]});
-  }
-}
-async function downloadSeeds(){
- const snap=await getDocs(seedCollection()),all=[];
- for(const item of snap.docs){const meta=item.data(),chunks=await getDocs(collection(db,'users',currentUser.uid,'seeds',item.id,'chunks'));const pieces=[];chunks.forEach(c=>pieces.push([Number(c.id),c.data().data]));pieces.sort((a,b)=>a[0]-b[0]);if(pieces.length===meta.parts){try{all.push(JSON.parse(dec(pieces.map(x=>x[1]).join(''))))}catch(e){console.warn('Semente não pôde ser recuperada',item.id,e)}}}
- return all;
-}
-async function syncNow(){if(!currentUser||syncing)return;syncing=true;status('Sincronizando…');try{
- const ref=userDoc(),snap=await getDoc(ref),local=localState(),localSeeds=await readSeeds();
- if(!snap.exists()){
-   await setDoc(ref,{state:local,updatedAt:Date.now()});await uploadSeeds(localSeeds);
- }else{
-   const remote=snap.data(),merged={};for(const k of keys){if(local[k]!==undefined&&remote.state?.[k]!==undefined)merged[k]=mergeObject(remote.state[k],local[k]);else merged[k]=local[k]??remote.state?.[k]}
-   const remoteSeeds=await downloadSeeds(),map=new Map(remoteSeeds.map(r=>[r.nome,r]));localSeeds.forEach(r=>map.set(r.nome,r));
-   for(const k of keys)if(merged[k]!==undefined)localStorage.setItem(k,JSON.stringify(merged[k]));
-   const combined=[...map.values()];if(combined.length)await writeSeeds(combined);
-   await setDoc(ref,{state:merged,updatedAt:Date.now()});await uploadSeeds(combined);
-   // Recarrega uma única vez para redesenhar a interface com o estado combinado.
-   if(!sessionStorage.getItem('plantinha_sync_loaded')){sessionStorage.setItem('plantinha_sync_loaded','1');location.reload();return}
- }
- ready=true;status('Tudo sincronizado ♡');
- }catch(e){console.error(e);status('Não foi possível sincronizar. Confira as regras do Firestore.')}finally{syncing=false}}
-function scheduleSync(){if(!currentUser||!ready)return;clearTimeout(timer);timer=setTimeout(syncNow,1200)}
-// Captura alterações feitas pelo próprio aplicativo no LocalStorage.
-const originalSet=Storage.prototype.setItem;Storage.prototype.setItem=function(k,v){originalSet.call(this,k,v);if(this===localStorage&&keys.includes(k))scheduleSync()};
-// Captura também a criação/edição de sementes e imagens no IndexedDB.
-if(typeof window.guarda==='function'){const originalGuarda=window.guarda;window.guarda=async function(r){const result=await originalGuarda(r);scheduleSync();return result}}
-$id('syncLogin').addEventListener('click',async()=>{try{status('Abrindo login do Google…');await signInWithPopup(auth,new GoogleAuthProvider())}catch(e){console.error(e);status('Erro no login: '+(e.code||e.message))}});
-$id('syncLogout').addEventListener('click',()=>signOut(auth));
-onAuthStateChanged(auth,async user=>{
- currentUser=user;ready=false;$id('syncSignedOut').hidden=!!user;$id('syncSignedIn').hidden=!user;
- if(!user){status('');sessionStorage.removeItem('plantinha_sync_loaded');return}
- $id('syncEmail').textContent=user.email||'Conta Google conectada';await syncNow();
-});
-</script>
+// ⬆️
 
+const caixa = document.createElement('div');
+caixa.innerHTML = `<style>
+#syAbre{position:absolute;top:4px;left:4px;z-index:4;width:24px;height:24px;padding:3px;border:0;background:none;color:var(--mid);opacity:.55;cursor:pointer}
+#syAbre:hover,#syAbre:focus-visible{opacity:1}#syAbre.ok{opacity:.9}#syAbre.ok path{fill:var(--pink)}
+#syCaixa{position:absolute;top:30px;left:6px;z-index:6;width:200px;padding:8px;background:var(--card);border:1px solid var(--pink);border-radius:14px;text-align:center;font-size:.7rem;color:var(--ink)}
+#syCaixa[hidden]{display:none}#syCaixa input{box-sizing:border-box;width:100%;margin:3px 0;padding:5px 10px;border:1px solid var(--pink);border-radius:99px}#syCaixa button{margin:3px}</style>
+<button id="syAbre" type="button" aria-label="Sincronizar" title="Sincronizar"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"><path d="M7 18h10a4 4 0 0 0 .5-7.97A6 6 0 0 0 6 9.5 4.3 4.3 0 0 0 7 18z"/></svg></button>
+<div id="syCaixa" hidden><div id="syForm"><input id="syMail" type="email" placeholder="Seu e-mail" autocomplete="username">
+<input id="sySenha" type="password" placeholder="Senha (mínimo 6)" autocomplete="current-password">
+<button class="acao" id="syEntra">Entrar</button><button class="acao" id="syCria">Criar conta</button></div>
+<button class="acao" id="sySair" hidden>Sair da conta</button>
+<div id="syMsg" aria-live="polite"></div></div>`;
+document.querySelector('main').style.position = 'relative';
+document.querySelector('main').append(caixa);
+const $ = id => document.getElementById(id);
+const msg = t => { $('syMsg').textContent = t; $('syAbre').title = t || 'Sincronizar'; $('syAbre').classList.toggle('ok', t === 'Sincronizado ✓'); };
+const abre = () => $('syCaixa').hidden = !$('syCaixa').hidden;
+$('syAbre').onclick = abre;
+
+if (firebaseConfig.apiKey === 'COLE_AQUI') {
+  $('syAbre').onclick = () => (abre(), msg('Falta colar o firebaseConfig no código.'));
+} else iniciar().catch(() => msg('Sem conexão com a nuvem. Recarregue para tentar de novo.'));
+
+async function iniciar() {
+  const base = 'https://www.gstatic.com/firebasejs/12.4.0/firebase-';
+  const [A, au, fs] = await Promise.all(['app', 'auth', 'firestore'].map(m => import(base + m + '.js')));
+  const app = A.initializeApp(firebaseConfig), auth = au.getAuth(app), db = fs.getFirestore(app);
+  const CHAVES = ['plantinha', 'plantinha2', 'plantinha_cit', 'plantinha_fav'];
+
+  // texto estável para comparar (mesma ordem de chaves)
+  const txt = v => JSON.stringify(v, (k, x) => x && typeof x === 'object' && !Array.isArray(x)
+    ? Object.fromEntries(Object.keys(x).sort().map(c => [c, x[c]])) : x);
+  const obj = x => x && typeof x === 'object' && !Array.isArray(x);
+  const hash = s => { let h = 0; for (let i = 0; i < s.length; i++) h = (h * 31 + s.charCodeAt(i)) | 0; return s.length + ':' + h; };
+
+  // junta o que mudou aqui (l) e na nuvem (r), comparando com a última sincronização (b)
+  function junta(b, l, r, caminho) {
+    if (l === undefined) return b === undefined ? r : undefined;
+    if (r === undefined) return l;
+    if (txt(l) === txt(r) || txt(l) === txt(b)) return r;
+    if (txt(r) === txt(b)) return l;
+    if (obj(l) && obj(r)) {
+      const o = {};
+      for (const c of new Set([...Object.keys(l), ...Object.keys(r)])) {
+        const v = junta(b?.[c], l[c], r[c], caminho + '.' + c);
+        if (v !== undefined) o[c] = v;
+      }
+      return o;
+    }
+    if (caminho.startsWith('plantinha_fav')) return [...new Map([...r, ...l].map(f => [f.q, f])).values()];
+    // anotações escritas nos dois aparelhos: guarda as duas
+    if (/^plantinha2\.(nota|mes)\./.test(caminho)) return r.includes(l) ? r : l.includes(r) ? l : r + '\n' + l;
+    return r || l;
+  }
+
+  let uid, nuvem = null, ocupado = false, parar, relogio;
+
+  async function sincroniza() {
+    const ativo = document.activeElement;
+    // não mexe enquanto você digita ou preenche uma semente
+    if (!uid || !nuvem || ocupado || ativo?.matches?.('textarea,input') || !$('form').hidden) return;
+    ocupado = true;
+    try {
+      const chaveBase = 'sync_base_' + uid, B = JSON.parse(localStorage.getItem(chaveBase) || '{}');
+      const L = {};
+      CHAVES.forEach(k => { const v = localStorage.getItem(k); if (v) L[k] = JSON.parse(v); });
+      (await banco('readonly', o => o.getAll())).forEach(r => L['s:' + r.nome] = r);
+      const lote = fs.writeBatch(db); let envia = 0, recarrega = false;
+
+      for (const id of new Set([...Object.keys(L), ...Object.keys(nuvem)])) {
+        const l = L[id], r = nuvem[id], semente = id.startsWith('s:');
+        let v;
+        if (!semente) v = junta(B[id], l, r, id);
+        else if (l === undefined) v = r;
+        else if (r === undefined) v = l;
+        else v = hash(txt(l)) === B[id] ? r : l;
+        const novo = txt(v);
+        if (novo !== txt(l)) {
+          if (semente) await banco('readwrite', o => o.put(v));
+          else localStorage.setItem(id, novo);
+          recarrega = true;
+        }
+        if (novo !== txt(r)) {
+          // divide em pedaços por causa do limite de tamanho do Firestore
+          const n = Math.ceil(novo.length / 300000), t = Date.now();
+          for (let i = 0; i < n; i++)
+            lote.set(fs.doc(db, 'usuarios', uid, 'dados', encodeURIComponent(id) + '~' + i),
+              { id, i, n, t, v: novo.slice(i * 300000, (i + 1) * 300000) });
+          envia++;
+        }
+        B[id] = semente ? hash(novo) : v;
+      }
+      if (envia) await lote.commit();
+      localStorage.setItem(chaveBase, JSON.stringify(B));
+      if (recarrega) location.reload();
+      else msg('Sincronizado ✓');
+    } catch (e) { msg('Não consegui sincronizar: ' + (e.code || e.message)); }
+    ocupado = false;
+  }
+
+  au.onAuthStateChanged(auth, user => {
+    parar?.(); clearInterval(relogio); nuvem = null; uid = user?.uid;
+    $('syForm').hidden = !!user; $('sySair').hidden = !user;
+    if (user) $('syCaixa').hidden = true;
+    if (!user) return msg('');
+    msg('Sincronizando…');
+    parar = fs.onSnapshot(fs.collection(db, 'usuarios', uid, 'dados'), { includeMetadataChanges: true }, snap => {
+      if (snap.metadata.fromCache || snap.metadata.hasPendingWrites) return;
+      const partes = {};
+      snap.forEach(d => { const x = d.data(); (partes[x.id] ||= []).push(x); });
+      const novo = {};
+      for (const id in partes) {
+        const t = Math.max(...partes[id].map(p => p.t));
+        const p = partes[id].filter(p => p.t === t && p.i < p.n).sort((a, b) => a.i - b.i);
+        novo[id] = JSON.parse(p.map(x => x.v).join(''));
+      }
+      nuvem = novo; sincroniza();
+    }, e => msg('Erro na nuvem: ' + e.code));
+    relogio = setInterval(sincroniza, 4000);
+  });
+
+  $('sySair').onclick = () => au.signOut(auth);
+  const entrar = fn => () => fn(auth, $('syMail').value.trim(), $('sySenha').value)
+    .catch(e => msg('Confira e-mail e senha (' + e.code + ')'));
+  $('syEntra').onclick = entrar(au.signInWithEmailAndPassword);
+  $('syCria').onclick = entrar(au.createUserWithEmailAndPassword);
+}
+</script>
 </body></html>
